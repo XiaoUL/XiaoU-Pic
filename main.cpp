@@ -1,6 +1,7 @@
 // XiaoU Pic · 小U看图 — 独立看图 / 选片 / 轻编辑
 // Win32 + GDI+ (C++17)：无第三方依赖，单文件 exe。
 #include "pic.hpp"
+#include "update.hpp"
 
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -38,7 +39,7 @@ struct Photo {
 
 enum Btn {
     B_OPEN, B_FOLDER, B_PREV, B_NEXT, B_PICK, B_REJECT, B_UNFLAG,
-    B_FILTER, B_EDIT, B_INFO, B_FILM, B_FULL, B_DEFAULT,
+    B_FILTER, B_EDIT, B_INFO, B_FILM, B_FULL, B_UPDATE, B_DEFAULT,
     B_ROTL, B_ROTR, B_FLIPH, B_FLIPV, B_CROP, B_UNDO, B_SAVE, B_SAVEAS,
     B_STAR0, B_STAR1, B_STAR2, B_STAR3, B_STAR4,
     B_COUNT
@@ -79,6 +80,15 @@ static int gFilmScroll = 0;
 static std::wstring gStatus;
 static DWORD gStatusTick = 0;
 static bool gAutoAdvance = true;
+
+// ---- 自更新 ----
+#define WM_UPD_CHECK (WM_APP + 11)
+#define WM_UPD_APPLY (WM_APP + 12)
+static bool gUpdBusy = false;      // 正在查 / 正在下
+static bool gUpdOk = false;        // 上一次查询是否成功
+static upd::Latest gUpdLatest;     // 查到的 tag / 直链
+static std::wstring gUpdErr;       // 查询或下载的错误信息
+static std::wstring gUpdTag;       // 有新版本时非空
 
 struct Layout {
     RECT bar{}, canvas{}, film{}, panel{};
@@ -436,6 +446,7 @@ static void layout(int cw, int ch) {
         gL.btn[b] = RECT{rx, y, rx + w, y + h};
         rx -= S(6);
     };
+    putR(B_UPDATE, S(62), L"");
     putR(B_DEFAULT, S(96), L"");
     putR(B_FULL, S(60), L"");
     putR(B_FILM, S(60), L"");
@@ -533,7 +544,8 @@ static void paint_toolbar(HDC dc) {
                                  {B_PREV, L"‹"},      {B_NEXT, L"›"},
                                  {B_FILTER, nullptr}, {B_EDIT, L"编辑"},
                                  {B_INFO, L"信息"},   {B_FILM, L"胶片"},
-                                 {B_FULL, L"全屏"},   {B_DEFAULT, L"设为默认"}};
+                                 {B_FULL, L"全屏"},   {B_UPDATE, nullptr},
+                                 {B_DEFAULT, L"设为默认"}};
     for (auto& it : items) {
         RECT r = gL.btn[it.b];
         if (r.right <= r.left) continue;
@@ -546,11 +558,14 @@ static void paint_toolbar(HDC dc) {
         std::wstring label;
         if (it.b == B_FILTER)
             label = std::wstring(L"筛选：") + kFilterNames[gFilter];
+        else if (it.b == B_UPDATE)
+            label = gUpdBusy ? L"检查中" : (gUpdTag.empty() ? L"更新" : L"更新 ●");
         else
             label = L"";  // string is resolved below
         if (it.label) label = it.label;
-        draw_text(dc, label, r, active ? C_ACC : C_TXT, gFUi,
-                  DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        COLORREF col = active ? C_ACC : C_TXT;
+        if (it.b == B_UPDATE && !gUpdTag.empty() && !gUpdBusy) col = C_ACC;
+        draw_text(dc, label, r, col, gFUi, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
 
     // five stars
@@ -1022,16 +1037,105 @@ static int hit_film(POINT p) {
     return idx;
 }
 
+// ------------------------------------------------------------------ updater
+
+static DWORD WINAPI upd_check_thread(LPVOID p) {
+    int mode = (int)(INT_PTR)p;
+    upd::Latest lt;
+    std::wstring err;
+    bool ok = upd::query_latest(L"XiaoUL", L"XiaoU-Pic", L"XiaoUPic.exe", &lt, &err);
+    gUpdLatest = lt;
+    gUpdOk = ok;
+    gUpdErr = err;
+    if (gHwnd) PostMessageW(gHwnd, WM_UPD_CHECK, (WPARAM)mode, 0);
+    return 0;
+}
+
+static void upd_start_check(bool silent) {
+    if (gUpdBusy) {
+        set_status(L"正在检查更新，稍等…");
+        return;
+    }
+    gUpdBusy = true;
+    set_status(L"正在检查更新…");
+    CreateThread(nullptr, 0, upd_check_thread, (LPVOID)(INT_PTR)(silent ? 2 : 1), 0, nullptr);
+}
+
+static DWORD WINAPI upd_apply_thread(LPVOID) {
+    std::wstring tmp = upd::temp_file(L"XiaoUPic.new.exe");
+    std::wstring err;
+    std::wstring url = gUpdLatest.url;
+    bool ok = upd::download_to(url, tmp, &err);
+    gUpdErr = err;
+    if (gHwnd) PostMessageW(gHwnd, WM_UPD_APPLY, ok ? 1 : 0, 0);
+    return 0;
+}
+
+static void upd_begin_apply() {
+    gUpdBusy = true;
+    set_status(L"正在下载新版本…");
+    CreateThread(nullptr, 0, upd_apply_thread, nullptr, 0, nullptr);
+}
+
 // ------------------------------------------------------------------ window proc
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE: return 0;
         case WM_ERASEBKGND: return 1;
+        case WM_UPD_CHECK: {
+            int mode = (int)wp;
+            gUpdBusy = false;
+            if (!gUpdOk) {
+                set_status(L"检查更新失败 · " + gUpdErr);
+                if (mode != 2)
+                    MessageBoxW(hwnd, (L"没能查到最新版本。\n\n" + gUpdErr).c_str(),
+                                L"小U看图 · 更新", MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            if (upd::compare_version(gUpdLatest.tag, upd::kVersion) <= 0) {
+                gUpdTag.clear();
+                set_status(std::wstring(L"已是最新版本 v") + upd::kVersion);
+                return 0;
+            }
+            gUpdTag = gUpdLatest.tag;
+            InvalidateRect(hwnd, &gL.bar, FALSE);
+            if (mode == 2) {
+                set_status(L"发现新版本 " + gUpdTag + L" · 点工具栏「更新」升级");
+                return 0;
+            }
+            std::wstring msg2 = L"当前版本 v" + std::wstring(upd::kVersion) +
+                                L"\n最新版本 " + gUpdTag +
+                                L"\n\n现在下载并更新吗？装好后本程序会自动重启。";
+            if (MessageBoxW(hwnd, msg2.c_str(), L"小U看图 · 发现新版本",
+                            MB_YESNO | MB_ICONINFORMATION) == IDYES)
+                upd_begin_apply();
+            return 0;
+        }
+        case WM_UPD_APPLY: {
+            gUpdBusy = false;
+            if (!wp) {
+                set_status(L"更新失败 · " + gUpdErr);
+                MessageBoxW(hwnd, (L"下载新版本失败。\n\n" + gUpdErr).c_str(),
+                            L"小U看图 · 更新失败", MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            std::wstring tmp = upd::temp_file(L"XiaoUPic.new.exe");
+            std::wstring err;
+            set_status(L"正在替换程序…");
+            if (upd::replace_self_and_restart(tmp, &err)) {
+                save_store();
+                PostQuitMessage(0);  // 更新器会在本进程退出后拉起新版本
+                return 0;
+            }
+            MessageBoxW(hwnd, err.c_str(), L"小U看图 · 更新失败", MB_OK | MB_ICONERROR);
+            set_status(L"更新失败 · 程序仍在原版本");
+            return 0;
+        }
         case WM_SIZE: InvalidateRect(hwnd, nullptr, TRUE); return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mm = (MINMAXINFO*)lp;
-            mm->ptMinTrackSize.x = S(760);
+            mm->ptMinTrackSize.x = S(1040);   // 工具栏（含「更新」）在更窄时会被挤到重叠
             mm->ptMinTrackSize.y = S(520);
             return 0;
         }
@@ -1159,6 +1263,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case B_INFO: gInfo = !gInfo; if (gInfo) gEdit = false; break;
                 case B_FILM: gFilm = !gFilm; break;
                 case B_FULL: toggle_full(); break;
+                case B_UPDATE: upd_start_check(false); break;
                 case B_DEFAULT: do_set_default(); break;
                 case B_ROTL: gRot -= 90; rebuild_geometry(); break;
                 case B_ROTR: gRot += 90; rebuild_geometry(); break;
@@ -1400,6 +1505,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int) {
         rebuild_view(false);
     }
     SetTimer(gHwnd, 1, 40, nullptr);
+
+    // 自更新：清掉上次替换留下的 .old，再静默查一次新版本
+    upd::cleanup_old();
+    upd_start_check(true);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

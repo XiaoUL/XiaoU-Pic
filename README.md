@@ -4,7 +4,7 @@
 
 ![c++17](https://img.shields.io/badge/C%2B%2B-17-blue) ![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-lightgrey) ![license](https://img.shields.io/badge/license-MIT-green)
 
-XiaoU Studio · v1.0.0
+XiaoU Studio · v1.1.0
 
 它不属于 XiaoU Desk 的内置功能，而是一个独立程序：XiaoU Desk 只保留调用入口，双击看图、编辑都交给它。
 
@@ -48,6 +48,10 @@ XiaoUPic.exe <图片或文件夹>      直接打开
 - 亮度 / 对比度 / 饱和度
 - 撤销、保存（覆盖原文件）、另存为
 
+**自动更新**
+- 启动时后台静默查一次 GitHub 最新 Release，有新版本只在状态栏提示，不打断看片
+- 工具栏「更新」手动检查；确认后自动下载、替换自身并重启，评级记录与文件关联都不会动
+
 ## 支持格式
 
 png、apng、jpg、jpeg、jpe、jfif、gif、bmp、dib、ico、cur、tif、tiff、webp、heic、heif、avif、jxl、psd、svg、wmf、emf、tga、dds。
@@ -80,8 +84,8 @@ build.bat
 
 ```
 g++ -std=c++17 -O2 -DUNICODE -D_UNICODE -municode -mwindows -static -o XiaoUPic.exe ^
-    main.cpp imgio.cpp assoc.cpp ^
-    -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -lshlwapi -ldwmapi -lwindowscodecs
+    main.cpp imgio.cpp assoc.cpp update.cpp ^
+    -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -lshlwapi -ldwmapi -lwindowscodecs -lwinhttp
 ```
 
 注意：必须在同一命令行会话里先把 `C:\msys64\mingw64\bin` 加进 `PATH`，否则 g++ 会静默退出。
@@ -91,6 +95,7 @@ g++ -std=c++17 -O2 -DUNICODE -D_UNICODE -municode -mwindows -static -o XiaoUPic.
 | 文件 | 职责 |
 | --- | --- |
 | `main.cpp` | 窗口与交互：工具栏、画布、胶片栏、信息 / 编辑面板、评分与旗标、缩放平移、裁剪、拖放、命令行 |
+| `update.cpp/.hpp` | 自更新：查 GitHub Release、比较版本、下载并替换自身后重启 |
 | `imgio.cpp` | 扩展名表、自然排序、GDI+ / WIC 双解码、缩略图、编码保存 |
 | `assoc.cpp` | 文件关联：ProgId、Applications、SystemFileAssociations、OpenWithList / OpenWithProgids、失效 UserChoice 清理、备份 |
 | `pic.hpp` | 公共声明与 `cmin / cmax`（避开 `windows.h` 的 min/max 宏） |

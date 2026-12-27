@@ -15,8 +15,8 @@ if errorlevel 1 (
 
 echo [1/1] Compiling XiaoUPic.exe ...
 g++ -std=c++17 -O2 -DUNICODE -D_UNICODE -municode -mwindows -static -o XiaoUPic.exe ^
-    main.cpp imgio.cpp assoc.cpp ^
-    -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -lshlwapi -ldwmapi -lwindowscodecs
+    main.cpp imgio.cpp assoc.cpp update.cpp ^
+    -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32 -lshlwapi -ldwmapi -lwindowscodecs -lwinhttp
 if errorlevel 1 (
     echo [ERROR] build failed
     pause
